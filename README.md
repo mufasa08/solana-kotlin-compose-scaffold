@@ -1,52 +1,95 @@
-# SolanaKotlinComposeScaffold
+# Solana Kotlin Compose Scaffold
 
-A boilerplate example app for Solana Mobile dApps built using Jetpack Compose.
-It provides an interface to connect to locally installed wallet apps (that are MWA-compatible), view your account balance on devnet, and request an airdrop of SOL.
+An Android dApp for building on Solana Mobile using Jetpack Compose. Features wallet connection, token creation with configurable tokenomics, simulated token trading, on-chain Metaplex metadata, and a Supernova-themed UI.
 
-## Featured Libarires
+## Features
 
-- [Mobile Wallet Adapter (`clientlib-ktx`)](https://github.com/solana-mobile/mobile-wallet-adapter/tree/main/js/packages/mobile-wallet-adapter-protocol) for connecting to wallets and signing transactions/messages
-- [web3-solana](https://github.com/solana-mobile/web3-core) for Solana primitive types (`SolanaPublicKey`) and constructing messages/transactions.
-- [rpc-core](https://github.com/solana-mobile/rpc-core) for constructing and sending [Solana RPC requests](https://docs.solana.com/api/http).
+- **Token Forge** -- Create SPL tokens with customizable supply (100K--100M), creator/LP split (1--50%), swap fees (0--10%), and optional fee burning
+- **Token Trading** -- Simulated buy/sell flow with SOL transfers, fee deduction, and balance tracking
+- **Metaplex Metadata** -- Two-transaction flow: TX1 creates SPL token, TX2 attaches on-chain CreateMetadataAccountV3
+- **IPFS Upload** -- Token icon + metadata JSON uploaded to Pinata IPFS for Metaplex URI
+- **AI Description** -- Auto-generate token descriptions via Anthropic API (claude-3-haiku)
+- **Wallet Integration** -- Connect, sign, airdrop, and send transactions via Mobile Wallet Adapter
+- **Supernova UI** -- Dark theme with gradient accents, bottom navigation (Forge/Pulse/Terminal), glass cards, and animated bottom sheets
 
-<table>
-  <tr>
-    <td align="center">
-      <img src="/screenshots/screenshot1.png" alt="Scaffold dApp Screenshot 1" width=300 />
-    </td>
-    <td align="center">
-      <img src="/screenshots/screenshot2.png" alt="Scaffold dApp Screenshot 2" width=300 />
-    </td>
-    <td align="center">
-      <img src="/screenshots/screenshot3.png" alt="Scaffold dApp Screenshot 3" width=300 />
-    </td>
-  </tr>
-</table>
+## Architecture
+
+Single-module app using MVVM with Hilt DI.
+
+```
+app/src/main/java/com/example/solanakotlincomposescaffold/
+├── MainActivity.kt                  # Compose entry point
+├── SolanaKotlinComposeScaffoldApp.kt # Hilt application class
+├── di/                              # Hilt modules
+├── networking/                      # Ktor HTTP driver for Solana RPC
+├── ui/
+│   ├── components/                  # Reusable UI (GlassCard, GradientButton, sheets, toast)
+│   ├── navigation/                  # AppNavigation with bottom bar
+│   ├── screens/                     # ForgeScreen, PulseScreen, TerminalScreen
+│   └── theme/                       # Supernova palette, typography, Material 3 theme
+├── usecase/                         # Business logic
+│   ├── AiDescriptionUseCase.kt      # Anthropic API for token descriptions
+│   ├── CreateTokenUseCase.kt        # SPL token creation (parameterized supply/split)
+│   ├── IpfsUploadUseCase.kt         # Pinata IPFS upload for metadata
+│   ├── MetaplexMetadataUseCase.kt   # CreateMetadataAccountV3 transaction builder
+│   ├── SolanaAddressUtils.kt        # PDA derivation, ed25519 curve check
+│   ├── PersistenceUseCase.kt        # SharedPreferences for wallet + token state
+│   └── ...                          # Balance, blockhash, airdrop, memo, transfer
+├── util/
+│   └── TokenIconGenerator.kt        # Deterministic icon generation from name/symbol
+└── viewmodel/
+    └── MainViewModel.kt             # StateFlow state, two-TX token creation, fee logic
+```
+
+## Key Dependencies
+
+- **Solana Mobile**: `mobile-wallet-adapter-clientlib-ktx:2.0.0`, `web3-solana:0.2.2`, `rpc-core:0.2.3`
+- **Crypto**: `multimult:0.2.0` (Base58 encoding)
+- **Networking**: Ktor Client 2.3.4 (Android engine)
+- **Serialization**: kotlinx-serialization-json 1.6.0-RC
+- **DI**: Dagger Hilt 2.48 (kapt)
+- **UI**: Jetpack Compose with Material 3, Compose BOM 2023.03.00
+
+## Build & Run
+
+Requires Java 21 (bundled with Android Studio).
+
+```sh
+export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+
+# Build debug APK
+./gradlew assembleDebug
+
+# Install on connected device/emulator
+./gradlew installDebug
+
+# Run tests
+./gradlew test
+```
+
+## Configuration
+
+Set API keys in `app/build.gradle.kts` `defaultConfig` block:
+
+| Field | Purpose | Required |
+|-------|---------|----------|
+| `RPC_URI` | Solana RPC endpoint (default: devnet) | Yes |
+| `PINATA_API_KEY` | Pinata IPFS upload | Optional |
+| `PINATA_SECRET_KEY` | Pinata IPFS upload | Optional |
+| `ANTHROPIC_API_KEY` | AI description generation | Optional |
+
+Token creation works without API keys -- IPFS/metadata/AI features degrade gracefully.
 
 ## Prerequisites
 
-You'll need to first setup your environment for Android development. Follow the [Prerequisite Setup Guide](https://docs.solanamobile.com/getting-started/development-setup).
+- Android Studio with Java 21 JBR
+- Android device or emulator (API 24+)
+- MWA-compatible wallet app (Phantom, Solflare, Ultimate, or fakewallet)
 
-Follow the guide to make sure you:
-
-- setup your Android and React Native development environment.
-- have an Android device or emulator.
-- install an MWA compliant wallet app on your device/emulator.
-
-## Usage
-
-1. Initialize project template
-
-```bash
-git clone https://github.com/solana-mobile/solana-kotlin-compose-scaffold.git
-```
-
-2. Open the project on Android Studio > Open > "SolanaKotlinComposeScaffold/app/build.gradle.kts"
-
-3. Start your emulator/device and build the app
+See the [Solana Mobile setup guide](https://docs.solanamobile.com/getting-started/development-setup) for environment setup.
 
 ## Troubleshooting
 
-- `Compatible wallet not found.`
-  - Make sure you install a compatible MWA wallet on your device, like Phantom, Solflare, Ultimate, or `fakewallet`. Follow
-    the [setup guide](https://docs.solanamobile.com/getting-started/development-setup).
+- **Compatible wallet not found** -- Install an MWA wallet (Phantom, Solflare, or fakewallet)
+- **RPC resolution failure** -- Check emulator internet connectivity; restart emulator if DNS fails
+- **Token creation fails** -- Ensure wallet has sufficient SOL (~0.5 SOL + rent + fees)
