@@ -6,7 +6,10 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,40 +18,59 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.solanakotlincomposescaffold.ui.theme.SolanaKotlinComposeScaffoldTheme
 import com.example.solanakotlincomposescaffold.viewmodel.MainViewModel
+import com.example.solanakotlincomposescaffold.viewmodel.TokenItem
 import com.solana.mobilewalletadapter.clientlib.ActivityResultSender
 import dagger.hilt.android.AndroidEntryPoint
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.solana.publickey.SolanaPublicKey
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.sp
 import com.funkatronics.encoders.Base58
 
 @AndroidEntryPoint
@@ -115,6 +137,7 @@ fun MainScreen(
         Column(
             modifier = Modifier
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
         ) {
 
             Section(
@@ -165,7 +188,15 @@ fun MainScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            TokensSection(
+                tokens = viewState.tokens,
+                solBalance = viewState.solBalance,
+                canTransact = viewState.canTransact,
+                onBuyClick = { token -> viewModel.openBuyDialog(token) },
+                onSellClick = { token -> viewModel.openSellDialog(token) }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             if (viewState.canTransact)
                 AccountInfo(
@@ -203,6 +234,34 @@ fun MainScreen(
                     Text(if (viewState.canTransact) "Disconnect" else "Connect")
                 }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        // Buy Dialog
+        if (viewState.showBuyDialog && viewState.selectedToken != null) {
+            BuyDialog(
+                token = viewState.selectedToken!!,
+                onDismiss = { viewModel.closeBuyDialog() },
+                onConfirm = { solAmount ->
+                    if (intentSender != null) {
+                        viewModel.buyToken(intentSender, solAmount)
+                    }
+                }
+            )
+        }
+
+        // Sell Dialog
+        if (viewState.showSellDialog && viewState.selectedToken != null) {
+            SellDialog(
+                token = viewState.selectedToken!!,
+                onDismiss = { viewModel.closeSellDialog() },
+                onConfirm = { tokenAmount ->
+                    if (intentSender != null) {
+                        viewModel.sellToken(intentSender, tokenAmount)
+                    }
+                }
+            )
         }
     }
 }
@@ -285,5 +344,354 @@ fun ExplorerHyperlink(txSignature: String) {
 fun openUrl(context: Context, url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
     context.startActivity(intent)
+}
+
+@Composable
+fun TokensSection(
+    tokens: List<TokenItem>,
+    solBalance: Double,
+    canTransact: Boolean,
+    onBuyClick: (TokenItem) -> Unit,
+    onSellClick: (TokenItem) -> Unit
+) {
+    Section(sectionTitle = "Tokens:") {
+        Card(
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp)
+                .border(1.dp, Color(0xFF9C27B0), RoundedCornerShape(12.dp))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SOL Balance",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${String.format("%.4f", solBalance)} SOL",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        tokens.forEach { token ->
+            TokenRow(
+                token = token,
+                enabled = canTransact,
+                onBuyClick = { onBuyClick(token) },
+                onSellClick = { onSellClick(token) }
+            )
+        }
+    }
+}
+
+@Composable
+fun TokenRow(
+    token: TokenItem,
+    enabled: Boolean,
+    onBuyClick: () -> Unit,
+    onSellClick: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Token color dot + name
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(token.color)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = token.symbol.first().toString(),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = token.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = token.symbol,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.End,
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                Text(
+                    text = "${token.priceInSol} SOL",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "Bal: ${String.format("%.2f", token.userBalance)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
+            }
+
+            Button(
+                onClick = onBuyClick,
+                enabled = enabled,
+                modifier = Modifier.height(32.dp),
+                contentPadding = ButtonDefaults.TextButtonContentPadding
+            ) {
+                Text("Buy", fontSize = 12.sp)
+            }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            OutlinedButton(
+                onClick = onSellClick,
+                enabled = enabled && token.userBalance > 0,
+                modifier = Modifier.height(32.dp),
+                contentPadding = ButtonDefaults.TextButtonContentPadding
+            ) {
+                Text("Sell", fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BuyDialog(
+    token: TokenItem,
+    onDismiss: () -> Unit,
+    onConfirm: (Double) -> Unit
+) {
+    var solAmountText by remember { mutableStateOf("") }
+    var selectedChip by remember { mutableStateOf(-1) }
+    val quickAmounts = listOf(0.01, 0.1, 1.0)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(token.color)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = token.symbol.first().toString(),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Buy ${token.symbol}")
+            }
+        },
+        text = {
+            Column {
+                Text(
+                    text = "Price: ${token.priceInSol} SOL per ${token.symbol}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    quickAmounts.forEachIndexed { index, amount ->
+                        FilterChip(
+                            selected = selectedChip == index,
+                            onClick = {
+                                selectedChip = index
+                                solAmountText = amount.toString()
+                            },
+                            label = { Text("$amount SOL") }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = solAmountText,
+                    onValueChange = {
+                        solAmountText = it
+                        selectedChip = -1
+                    },
+                    label = { Text("SOL Amount") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val amount = solAmountText.toDoubleOrNull()
+                if (amount != null && amount > 0 && token.priceInSol > 0) {
+                    val tokensReceived = amount / token.priceInSol
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "You will receive ~${String.format("%.2f", tokensReceived)} ${token.symbol}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amount = solAmountText.toDoubleOrNull()
+                    if (amount != null && amount > 0) {
+                        onConfirm(amount)
+                    }
+                },
+                enabled = solAmountText.toDoubleOrNull()?.let { it > 0 } == true
+            ) {
+                Text("Confirm Buy")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SellDialog(
+    token: TokenItem,
+    onDismiss: () -> Unit,
+    onConfirm: (Double) -> Unit
+) {
+    var tokenAmountText by remember { mutableStateOf("") }
+    var selectedChip by remember { mutableStateOf(-1) }
+    val quickPercentages = listOf(0.25, 0.50, 1.0)
+    val quickLabels = listOf("25%", "50%", "100%")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(token.color)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = token.symbol.first().toString(),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Sell ${token.symbol}")
+            }
+        },
+        text = {
+            Column {
+                Text(
+                    text = "Balance: ${String.format("%.2f", token.userBalance)} ${token.symbol}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                Text(
+                    text = "Price: ${token.priceInSol} SOL per ${token.symbol}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    quickPercentages.forEachIndexed { index, pct ->
+                        FilterChip(
+                            selected = selectedChip == index,
+                            onClick = {
+                                selectedChip = index
+                                val amount = token.userBalance * pct
+                                tokenAmountText = String.format("%.2f", amount)
+                            },
+                            label = { Text(quickLabels[index]) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = tokenAmountText,
+                    onValueChange = {
+                        tokenAmountText = it
+                        selectedChip = -1
+                    },
+                    label = { Text("${token.symbol} Amount") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val amount = tokenAmountText.toDoubleOrNull()
+                if (amount != null && amount > 0) {
+                    val solReceived = amount * token.priceInSol
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "You will receive ~${String.format("%.6f", solReceived)} SOL",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amount = tokenAmountText.toDoubleOrNull()
+                    if (amount != null && amount > 0) {
+                        onConfirm(amount)
+                    }
+                },
+                enabled = tokenAmountText.toDoubleOrNull()?.let { it > 0 && it <= token.userBalance } == true
+            ) {
+                Text("Confirm Sell")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
