@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,7 +61,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.solanakotlincomposescaffold.ui.theme.SolanaKotlinComposeScaffoldTheme
+import com.example.solanakotlincomposescaffold.util.NumberFormatter
+import com.example.solanakotlincomposescaffold.util.TokenIconGenerator
 import com.example.solanakotlincomposescaffold.viewmodel.MainViewModel
+import com.example.solanakotlincomposescaffold.viewmodel.NetworkType
 import com.example.solanakotlincomposescaffold.viewmodel.TokenItem
 import com.solana.mobilewalletadapter.clientlib.ActivityResultSender
 import dagger.hilt.android.AndroidEntryPoint
@@ -192,8 +199,12 @@ fun MainScreen(
                 tokens = viewState.tokens,
                 solBalance = viewState.solBalance,
                 canTransact = viewState.canTransact,
+                currentNetwork = viewState.currentNetwork,
+                isCreatingToken = viewState.isCreatingToken,
                 onBuyClick = { token -> viewModel.openBuyDialog(token) },
-                onSellClick = { token -> viewModel.openSellDialog(token) }
+                onSellClick = { token -> viewModel.openSellDialog(token) },
+                onCreateTokenClick = { viewModel.openCreateTokenDialog() },
+                isTokenAvailable = { token -> viewModel.isTokenAvailable(token) }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -263,6 +274,18 @@ fun MainScreen(
                 }
             )
         }
+
+        // Create Token Dialog
+        if (viewState.showCreateTokenDialog) {
+            CreateTokenDialog(
+                onDismiss = { viewModel.closeCreateTokenDialog() },
+                onConfirm = { tokenName, tokenSymbol ->
+                    if (intentSender != null) {
+                        viewModel.createToken(intentSender, tokenName, tokenSymbol)
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -281,7 +304,7 @@ fun Section(sectionTitle: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun AccountInfo(walletName: String, address: String, balance: Number) {
+fun AccountInfo(walletName: String, address: String, balance: Double) {
     Card(
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
@@ -311,7 +334,7 @@ fun AccountInfo(walletName: String, address: String, balance: Number) {
 
             // Account balance
             Text(
-                text = "$balance SOL", // TODO: Nicely format the displayed number (e.g: 0.089 SOL)
+                text = "${NumberFormatter.formatBalance(balance, 4)} SOL",
                 style = MaterialTheme.typography.headlineLarge
             )
         }
@@ -351,8 +374,12 @@ fun TokensSection(
     tokens: List<TokenItem>,
     solBalance: Double,
     canTransact: Boolean,
+    currentNetwork: NetworkType,
+    isCreatingToken: Boolean,
     onBuyClick: (TokenItem) -> Unit,
-    onSellClick: (TokenItem) -> Unit
+    onSellClick: (TokenItem) -> Unit,
+    onCreateTokenClick: () -> Unit,
+    isTokenAvailable: (TokenItem) -> Boolean
 ) {
     Section(sectionTitle = "Tokens:") {
         Card(
@@ -375,17 +402,49 @@ fun TokensSection(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${String.format("%.4f", solBalance)} SOL",
+                    text = "${NumberFormatter.formatBalance(solBalance, 4)} SOL",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
+        // Create New Token button
+        Button(
+            onClick = onCreateTokenClick,
+            enabled = canTransact && !isCreatingToken,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            if (isCreatingToken) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Creating Token...")
+            } else {
+                Text("Create New Token")
+            }
+        }
+
+        // Network indicator
+        Text(
+            text = "Network: ${currentNetwork.name.lowercase().replaceFirstChar { it.uppercase() }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.Gray,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
         tokens.forEach { token ->
+            val available = isTokenAvailable(token)
             TokenRow(
                 token = token,
-                enabled = canTransact,
+                enabled = canTransact && available,
+                isAvailable = available,
                 onBuyClick = { onBuyClick(token) },
                 onSellClick = { onSellClick(token) }
             )
@@ -397,6 +456,7 @@ fun TokensSection(
 fun TokenRow(
     token: TokenItem,
     enabled: Boolean,
+    isAvailable: Boolean,
     onBuyClick: () -> Unit,
     onSellClick: () -> Unit
 ) {
@@ -406,78 +466,110 @@ fun TokenRow(
             .fillMaxWidth()
             .padding(bottom = 8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Token color dot + name
-            Box(
+        Column {
+            Row(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color(token.color)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = token.symbol.first().toString(),
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
+                // Token icon — use generated bitmap or fallback letter circle
+                if (token.iconBitmap != null) {
+                    Image(
+                        bitmap = token.iconBitmap.asImageBitmap(),
+                        contentDescription = "${token.symbol} icon",
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(token.color)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = token.symbol.first().toString(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = token.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = token.symbol,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    Text(
+                        text = NumberFormatter.formatTokenPrice(token.priceInSol),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Bal: ${NumberFormatter.formatLargeNumber(token.userBalance)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                }
+
+                Button(
+                    onClick = onBuyClick,
+                    enabled = enabled,
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = ButtonDefaults.TextButtonContentPadding
+                ) {
+                    Text("Buy", fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                OutlinedButton(
+                    onClick = onSellClick,
+                    enabled = enabled && token.userBalance > 0,
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = ButtonDefaults.TextButtonContentPadding
+                ) {
+                    Text("Sell", fontSize = 12.sp)
+                }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = token.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = token.symbol,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
-                )
-            }
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                modifier = Modifier.padding(end = 8.dp)
-            ) {
-                Text(
-                    text = "${token.priceInSol} SOL",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    text = "Bal: ${String.format("%.2f", token.userBalance)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
-                )
-            }
-
-            Button(
-                onClick = onBuyClick,
-                enabled = enabled,
-                modifier = Modifier.height(32.dp),
-                contentPadding = ButtonDefaults.TextButtonContentPadding
-            ) {
-                Text("Buy", fontSize = 12.sp)
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            OutlinedButton(
-                onClick = onSellClick,
-                enabled = enabled && token.userBalance > 0,
-                modifier = Modifier.height(32.dp),
-                contentPadding = ButtonDefaults.TextButtonContentPadding
-            ) {
-                Text("Sell", fontSize = 12.sp)
+            // "Not on this network" badge
+            if (!isAvailable) {
+                Card(
+                    shape = RoundedCornerShape(4.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFFFFF3E0)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                ) {
+                    Text(
+                        text = "Not available on this network",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFE65100),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -498,19 +590,29 @@ fun BuyDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(token.color)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = token.symbol.first().toString(),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                if (token.iconBitmap != null) {
+                    Image(
+                        bitmap = token.iconBitmap.asImageBitmap(),
+                        contentDescription = "${token.symbol} icon",
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(token.color)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = token.symbol.first().toString(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Buy ${token.symbol}")
@@ -519,7 +621,7 @@ fun BuyDialog(
         text = {
             Column {
                 Text(
-                    text = "Price: ${token.priceInSol} SOL per ${token.symbol}",
+                    text = "Price: ${NumberFormatter.formatTokenPrice(token.priceInSol)} per ${token.symbol}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.Gray,
                     modifier = Modifier.padding(bottom = 12.dp)
@@ -557,7 +659,7 @@ fun BuyDialog(
                     val tokensReceived = amount / token.priceInSol
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "You will receive ~${String.format("%.2f", tokensReceived)} ${token.symbol}",
+                        text = "You will receive ~${NumberFormatter.formatLargeNumber(tokensReceived)} ${token.symbol}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -601,19 +703,29 @@ fun SellDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(token.color)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = token.symbol.first().toString(),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                if (token.iconBitmap != null) {
+                    Image(
+                        bitmap = token.iconBitmap.asImageBitmap(),
+                        contentDescription = "${token.symbol} icon",
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(token.color)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = token.symbol.first().toString(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Sell ${token.symbol}")
@@ -622,13 +734,13 @@ fun SellDialog(
         text = {
             Column {
                 Text(
-                    text = "Balance: ${String.format("%.2f", token.userBalance)} ${token.symbol}",
+                    text = "Balance: ${NumberFormatter.formatLargeNumber(token.userBalance)} ${token.symbol}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.Gray,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
                 Text(
-                    text = "Price: ${token.priceInSol} SOL per ${token.symbol}",
+                    text = "Price: ${NumberFormatter.formatTokenPrice(token.priceInSol)} per ${token.symbol}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.Gray,
                     modifier = Modifier.padding(bottom = 12.dp)
@@ -667,7 +779,7 @@ fun SellDialog(
                     val solReceived = amount * token.priceInSol
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "You will receive ~${String.format("%.6f", solReceived)} SOL",
+                        text = "You will receive ~${NumberFormatter.formatSmallPrice(solReceived)} SOL",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -695,3 +807,160 @@ fun SellDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CreateTokenDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit
+) {
+    var tokenName by remember { mutableStateOf("") }
+    var tokenSymbol by remember { mutableStateOf("") }
+
+    // Generate live preview icon
+    val previewIcon = remember(tokenName, tokenSymbol) {
+        if (tokenName.isNotBlank() && tokenSymbol.length >= 2) {
+            TokenIconGenerator.generateIcon(tokenName, tokenSymbol.uppercase())
+        } else null
+    }
+
+    val isValid = tokenName.isNotBlank() && tokenSymbol.length >= 2
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("Create Memecoin")
+        },
+        text = {
+            Column {
+                // Live icon preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (previewIcon != null) {
+                        Image(
+                            bitmap = previewIcon.asImageBitmap(),
+                            contentDescription = "Token icon preview",
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFBDBDBD)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (tokenSymbol.isNotEmpty()) tokenSymbol.first().uppercase() else "?",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 28.sp
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = tokenName,
+                    onValueChange = {
+                        if (it.length <= 32) tokenName = it
+                    },
+                    label = { Text("Token Name") },
+                    placeholder = { Text("e.g. Doge Moon Rocket") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = tokenSymbol,
+                    onValueChange = { value ->
+                        val filtered = value.uppercase().filter { it.isLetter() }
+                        if (filtered.length <= 8) tokenSymbol = filtered
+                    },
+                    label = { Text("Symbol") },
+                    placeholder = { Text("e.g. DMR") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Tokenomics summary
+                Card(
+                    shape = RoundedCornerShape(8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "Tokenomics",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                        TokenomicsRow("Total Supply", "1,000,000")
+                        TokenomicsRow("Decimals", "6")
+                        TokenomicsRow("Creator Share", "5% (50K)")
+                        TokenomicsRow("LP Locked", "95% (950K)")
+                        TokenomicsRow("LP SOL Seed", "0.5 SOL")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Cost: ~0.5 SOL + rent + fees",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (isValid) {
+                        onConfirm(tokenName.trim(), tokenSymbol.uppercase().trim())
+                    }
+                },
+                enabled = isValid
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun TokenomicsRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.Gray
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}

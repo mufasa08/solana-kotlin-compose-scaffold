@@ -12,7 +12,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object TransferSolUseCase {
-    private val systemProgramId = SolanaPublicKey.from("11111111111111111111111111111111")
+    // ByteArray(32) = all zeros = System Program "11111111111111111111111111111111"
+    // Using raw bytes because multimult:0.2.0 Base58 decoder crashes on all-ones strings
+    private val systemProgramId = SolanaPublicKey(ByteArray(32))
 
     suspend operator fun invoke(
         rpcUri: Uri,
