@@ -18,6 +18,7 @@ import com.example.solanakotlincomposescaffold.usecase.PersistenceUseCase
 import com.example.solanakotlincomposescaffold.usecase.RequestAirdropUseCase
 import com.example.solanakotlincomposescaffold.usecase.SendTransactionsUseCase
 import com.example.solanakotlincomposescaffold.usecase.TransferSolUseCase
+import com.example.solanakotlincomposescaffold.util.NumberFormatter
 import com.example.solanakotlincomposescaffold.util.TokenIconGenerator
 import com.funkatronics.encoders.Base58
 import com.solana.publickey.SolanaPublicKey
@@ -90,7 +91,11 @@ data class MainViewState(
     val isSelling: Boolean = false,
     val isAirdropping: Boolean = false,
     val isSigning: Boolean = false,
-    val showAllTokens: Boolean = false
+    val showAllTokens: Boolean = false,
+    val showBurnDialog: Boolean = false,
+    val burnTarget: TokenItem? = null,
+    val showBurnEffect: Boolean = false,
+    val lastBurnedSymbol: String = ""
 )
 
 data class TokenCreationParams(
@@ -222,6 +227,50 @@ class MainViewModel @Inject constructor(
         _state.update { it.copy(showCreateTokenDialog = false) }
     }
 
+    fun openBurnDialog(token: TokenItem) {
+        _state.update { it.copy(showBurnDialog = true, burnTarget = token) }
+    }
+
+    fun closeBurnDialog() {
+        _state.update { it.copy(showBurnDialog = false, burnTarget = null) }
+    }
+
+    fun executeBurn() {
+        val token = _state.value.burnTarget ?: return
+        val burnAmount = token.accumulatedFees
+        if (burnAmount <= 0) return
+
+        _state.update { state ->
+            val updatedTokens = state.tokens.map { t ->
+                if (t.symbol == token.symbol && t.mintAddress != null) {
+                    t.copy(accumulatedFees = 0.0)
+                } else t
+            }
+            state.copy(
+                tokens = updatedTokens,
+                showBurnDialog = false,
+                burnTarget = null,
+                showBurnEffect = true,
+                lastBurnedSymbol = token.symbol
+            )
+        }
+        persistUserTokens()
+
+        // Auto-dismiss fire effect after animation duration
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(2500L)
+            _state.update { it.copy(showBurnEffect = false) }
+            notify(
+                "Burned ${NumberFormatter.formatLargeNumber(burnAmount)} ${token.symbol} tokens",
+                NotificationType.SUCCESS
+            )
+        }
+    }
+
+    fun dismissBurnEffect() {
+        _state.update { it.copy(showBurnEffect = false) }
+    }
+
     fun toggleBurnFees(token: TokenItem) {
         _state.update { state ->
             val updatedTokens = state.tokens.map { t ->
@@ -300,11 +349,13 @@ class MainViewModel @Inject constructor(
                 val lamports = (solAmount * 1_000_000_000).toLong()
                 val wallet = SolanaPublicKey(Base58.decode(userAddr))
 
-                // Build tx inside wallet session so blockhash is fresh when signed
+                // Build transaction BEFORE opening wallet so Phantom only signs
+                val transferTx = TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
+                val txBytes = transferTx.serialize()
+
                 val result = withAuthRetry {
                     walletAdapter.transact(sender) {
-                        val transferTx = TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
-                        signTransactions(arrayOf(transferTx.serialize()))
+                        signTransactions(arrayOf(txBytes))
                     }
                 }
 
@@ -382,11 +433,13 @@ class MainViewModel @Inject constructor(
 
                 val wallet = SolanaPublicKey(Base58.decode(userAddr))
 
-                // Build tx inside wallet session so blockhash is fresh when signed
+                // Build transaction BEFORE opening wallet so Phantom only signs
+                val transferTx = TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
+                val txBytes = transferTx.serialize()
+
                 val result = withAuthRetry {
                     walletAdapter.transact(sender) {
-                        val transferTx = TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
-                        signTransactions(arrayOf(transferTx.serialize()))
+                        signTransactions(arrayOf(txBytes))
                     }
                 }
 
@@ -464,17 +517,19 @@ class MainViewModel @Inject constructor(
                 val creatorBalance = params.totalSupply * params.creatorSharePct / 100.0
 
                 // === TX1: Create SPL token (parameterized supply/share) ===
-                Log.d(TAG, "createToken: TX1 — opening wallet session for symbol=$upperSymbol, supply=${params.totalSupply}, creator=${params.creatorSharePct}%")
+                // Build transaction BEFORE opening wallet so Phantom only signs
+                Log.d(TAG, "createToken: TX1 — building transaction for symbol=$upperSymbol, supply=${params.totalSupply}, creator=${params.creatorSharePct}%")
+                val createTx = CreateTokenUseCase(
+                    rpcUri, wallet, upperSymbol,
+                    totalSupply = params.totalSupply,
+                    creatorSharePct = params.creatorSharePct
+                )
+                val createTxBytes = createTx.serialize()
+                Log.d(TAG, "createToken: TX1 built, ${createTxBytes.size} bytes, opening wallet for signing")
+
                 val result = withAuthRetry {
                     walletAdapter.transact(sender) {
-                        Log.d(TAG, "createToken: TX1 — building inside session")
-                        val createTx = CreateTokenUseCase(
-                            rpcUri, wallet, upperSymbol,
-                            totalSupply = params.totalSupply,
-                            creatorSharePct = params.creatorSharePct
-                        )
-                        Log.d(TAG, "createToken: TX1 built, ${createTx.serialize().size} bytes")
-                        signTransactions(arrayOf(createTx.serialize()))
+                        signTransactions(arrayOf(createTxBytes))
                     }
                 }
 
@@ -549,13 +604,16 @@ class MainViewModel @Inject constructor(
 
                                 if (metadataUri.isNotBlank()) {
                                     Log.d(TAG, "createToken: TX2 — building Metaplex instruction with uri=$metadataUri")
+                                    // Build TX2 BEFORE opening wallet so Phantom only signs
+                                    val metaTx = MetaplexMetadataUseCase(
+                                        rpcUri, wallet, addresses.mintAddress,
+                                        tokenName, upperSymbol, metadataUri
+                                    )
+                                    val metaTxBytes = metaTx.serialize()
+
                                     val tx2Result = withAuthRetry {
                                         walletAdapter.transact(sender) {
-                                            val metaTx = MetaplexMetadataUseCase(
-                                                rpcUri, wallet, addresses.mintAddress,
-                                                tokenName, upperSymbol, metadataUri
-                                            )
-                                            signTransactions(arrayOf(metaTx.serialize()))
+                                            signTransactions(arrayOf(metaTxBytes))
                                         }
                                     }
 
@@ -718,12 +776,25 @@ class MainViewModel @Inject constructor(
 
     fun signTransaction(sender: ActivityResultSender ) {
         viewModelScope.launch {
-            val result = walletAdapter.transact(sender) { authResult ->
-                val account = SolanaPublicKey(authResult.accounts.first().publicKey)
-                val memoTx = MemoTransactionUseCase(rpcUri, account, "Hello Solana!");
-                signTransactions(arrayOf(
-                    memoTx.serialize(),
-                ));
+            val userAddr = _state.value.userAddress
+            val account = if (userAddr.isNotEmpty()) SolanaPublicKey(Base58.decode(userAddr)) else null
+
+            // Pre-build transaction if wallet address is known
+            val memoTxBytes = account?.let {
+                MemoTransactionUseCase(rpcUri, it, "Hello Solana!").serialize()
+            }
+
+            val result = if (memoTxBytes != null) {
+                walletAdapter.transact(sender) {
+                    signTransactions(arrayOf(memoTxBytes))
+                }
+            } else {
+                // Fallback: build inside session (first connect)
+                walletAdapter.transact(sender) { authResult ->
+                    val acc = SolanaPublicKey(authResult.accounts.first().publicKey)
+                    val memoTx = MemoTransactionUseCase(rpcUri, acc, "Hello Solana!")
+                    signTransactions(arrayOf(memoTx.serialize()))
+                }
             }
 
             _state.value = when (result) {
@@ -750,10 +821,25 @@ class MainViewModel @Inject constructor(
 
     fun publishMemo(sender: ActivityResultSender, memoText: String) {
         viewModelScope.launch {
-            val result = walletAdapter.transact(sender) { authResult ->
-                val account = SolanaPublicKey(authResult.accounts.first().publicKey)
-                val memoTx = MemoTransactionUseCase(rpcUri, account, memoText);
-                signAndSendTransactions(arrayOf(memoTx.serialize()));
+            val userAddr = _state.value.userAddress
+            val account = if (userAddr.isNotEmpty()) SolanaPublicKey(Base58.decode(userAddr)) else null
+
+            // Pre-build transaction if wallet address is known
+            val memoTxBytes = account?.let {
+                MemoTransactionUseCase(rpcUri, it, memoText).serialize()
+            }
+
+            val result = if (memoTxBytes != null) {
+                walletAdapter.transact(sender) {
+                    signAndSendTransactions(arrayOf(memoTxBytes))
+                }
+            } else {
+                // Fallback: build inside session (first connect)
+                walletAdapter.transact(sender) { authResult ->
+                    val acc = SolanaPublicKey(authResult.accounts.first().publicKey)
+                    val memoTx = MemoTransactionUseCase(rpcUri, acc, memoText)
+                    signAndSendTransactions(arrayOf(memoTx.serialize()))
+                }
             }
 
             _state.value = when (result) {

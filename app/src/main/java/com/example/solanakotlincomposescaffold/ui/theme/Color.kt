@@ -23,3 +23,9 @@ val GradientVioletEnd = NeonViolet
 val PositiveGreen = Color(0xFF14F195)
 val NegativeRed = Color(0xFFFF4C4C)
 val WarningAmber = Color(0xFFFFB020)
+
+// Fire / Burn palette
+val FireOrange = Color(0xFFFF6B00)
+val FireRed = Color(0xFFFF2D2D)
+val EmberGlow = Color(0xFFFF9500)
+val BurnCore = Color(0xFFFFD700)

@@ -1,8 +1,10 @@
 package com.example.solanakotlincomposescaffold.ui.screens
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Divider
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -29,8 +31,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,7 +44,8 @@ import com.example.solanakotlincomposescaffold.ui.components.GradientButton
 import com.example.solanakotlincomposescaffold.ui.components.NetworkStatusDot
 import com.example.solanakotlincomposescaffold.ui.theme.BorderSubtle
 import com.example.solanakotlincomposescaffold.ui.theme.ElectricCyan
-import com.example.solanakotlincomposescaffold.ui.theme.NeonViolet
+import com.example.solanakotlincomposescaffold.ui.theme.FireOrange
+import com.example.solanakotlincomposescaffold.ui.theme.FireRed
 import com.example.solanakotlincomposescaffold.ui.theme.TextDim
 import com.example.solanakotlincomposescaffold.ui.theme.TextPrimary
 import com.example.solanakotlincomposescaffold.ui.theme.TextSecondary
@@ -185,7 +190,7 @@ fun ForgeScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "Swap Fee: ${token.swapFeePct}%",
                                             style = MaterialTheme.typography.bodySmall,
@@ -200,6 +205,33 @@ fun ForgeScreen(
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        // Burn action button (visible when fees accumulated)
+                                        if (token.burnFees && token.accumulatedFees > 0) {
+                                            val burnView = LocalView.current
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            colors = listOf(FireRed, FireOrange)
+                                                        )
+                                                    )
+                                                    .clickable {
+                                                        burnView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                        viewModel.openBurnDialog(token)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "BURN",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
                                         Text(
                                             text = "Burn",
                                             style = MaterialTheme.typography.bodySmall,

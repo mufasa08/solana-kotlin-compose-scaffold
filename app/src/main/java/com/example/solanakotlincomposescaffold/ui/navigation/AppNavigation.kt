@@ -40,8 +40,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.solanakotlincomposescaffold.ui.components.BurnBottomSheet
 import com.example.solanakotlincomposescaffold.ui.components.BuyBottomSheet
 import com.example.solanakotlincomposescaffold.ui.components.CreateTokenBottomSheet
+import com.example.solanakotlincomposescaffold.ui.components.FireBurstOverlay
 import com.example.solanakotlincomposescaffold.ui.components.SellBottomSheet
 import com.example.solanakotlincomposescaffold.ui.components.SupernovaToast
 import com.example.solanakotlincomposescaffold.ui.screens.ForgeScreen
@@ -141,6 +143,20 @@ fun AppNavigation(
                 }
             )
         }
+
+        if (viewState.showBurnDialog && viewState.burnTarget != null) {
+            BurnBottomSheet(
+                token = viewState.burnTarget!!,
+                onDismiss = { viewModel.closeBurnDialog() },
+                onConfirmBurn = { viewModel.executeBurn() }
+            )
+        }
+
+        // Fire burst overlay after burn execution
+        FireBurstOverlay(
+            visible = viewState.showBurnEffect,
+            onFinished = { viewModel.dismissBurnEffect() }
+        )
 
         // Themed toast notification
         SupernovaToast(
