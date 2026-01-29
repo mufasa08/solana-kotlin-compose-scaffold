@@ -8,13 +8,13 @@ plugins {
 
 android {
     namespace = "com.example.solanakotlincomposescaffold"
-    compileSdk = 33
+    compileSdk = 34
     android.buildFeatures.buildConfig = true
 
     defaultConfig {
         applicationId = "com.example.solanakotlincomposescaffold"
         minSdk = 24
-        targetSdk = 33
+        targetSdk = 34
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "RPC_URI", "\"https://api.devnet.solana.com\"")
@@ -44,7 +44,7 @@ android {
         compose = true
     }
     composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.3"
+        kotlinCompilerExtensionVersion = "1.5.8"
     }
     packaging {
         resources {
