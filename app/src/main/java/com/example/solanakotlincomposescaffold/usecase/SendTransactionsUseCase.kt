@@ -45,6 +45,7 @@ object SendTransactionsUseCase {
                 add(Base64.encodeToString(transaction, Base64.NO_WRAP))
                 add(buildJsonObject {
                     put("encoding", "base64")
+                    put("preflightCommitment", "confirmed")
                 })
             },
             requestId

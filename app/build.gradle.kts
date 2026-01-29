@@ -18,6 +18,9 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "RPC_URI", "\"https://api.devnet.solana.com\"")
+        buildConfigField("String", "PINATA_API_KEY", "\"\"")
+        buildConfigField("String", "PINATA_SECRET_KEY", "\"\"")
+        buildConfigField("String", "ANTHROPIC_API_KEY", "\"\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -65,6 +68,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.navigation:navigation-compose:2.5.3")
     implementation ("androidx.hilt:hilt-navigation-compose:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0-RC")
     implementation("io.ktor:ktor-client-core:2.3.4")

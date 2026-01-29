@@ -8,8 +8,11 @@ import com.example.solanakotlincomposescaffold.BuildConfig
 import com.example.solanakotlincomposescaffold.usecase.AccountBalanceUseCase
 import com.example.solanakotlincomposescaffold.usecase.ConfirmTransactionUseCase
 import com.example.solanakotlincomposescaffold.usecase.Connected
+import com.example.solanakotlincomposescaffold.usecase.AiDescriptionUseCase
 import com.example.solanakotlincomposescaffold.usecase.CreateTokenUseCase
+import com.example.solanakotlincomposescaffold.usecase.IpfsUploadUseCase
 import com.example.solanakotlincomposescaffold.usecase.MemoTransactionUseCase
+import com.example.solanakotlincomposescaffold.usecase.MetaplexMetadataUseCase
 import com.example.solanakotlincomposescaffold.usecase.PersistedToken
 import com.example.solanakotlincomposescaffold.usecase.PersistenceUseCase
 import com.example.solanakotlincomposescaffold.usecase.RequestAirdropUseCase
@@ -46,6 +49,10 @@ enum class NetworkType {
     }
 }
 
+enum class NotificationType {
+    SUCCESS, ERROR, INFO
+}
+
 data class TokenItem(
     val name: String,
     val symbol: String,
@@ -54,7 +61,10 @@ data class TokenItem(
     val color: Long,
     val availableOn: NetworkType = NetworkType.ANY,
     val mintAddress: String? = null,
-    val iconBitmap: Bitmap? = null
+    val iconBitmap: Bitmap? = null,
+    val swapFeePct: Int = 0,
+    val burnFees: Boolean = false,
+    val accumulatedFees: Double = 0.0
 )
 
 data class MainViewState(
@@ -66,6 +76,7 @@ data class MainViewState(
     val walletFound: Boolean = true,
     val memoTxSignature: String? = null,
     val snackbarMessage: String? = null,
+    val notificationType: NotificationType = NotificationType.INFO,
     val tokens: List<TokenItem> = emptyList(),
     val showBuyDialog: Boolean = false,
     val showSellDialog: Boolean = false,
@@ -74,7 +85,23 @@ data class MainViewState(
     val showCreateTokenDialog: Boolean = false,
     val isCreatingToken: Boolean = false,
     val lastCreatedTokenSignature: String? = null,
-    val currentNetwork: NetworkType = NetworkType.DEVNET
+    val currentNetwork: NetworkType = NetworkType.DEVNET,
+    val isBuying: Boolean = false,
+    val isSelling: Boolean = false,
+    val isAirdropping: Boolean = false,
+    val isSigning: Boolean = false,
+    val showAllTokens: Boolean = false
+)
+
+data class TokenCreationParams(
+    val name: String,
+    val symbol: String,
+    val description: String,
+    val totalSupply: Long,        // e.g. 1_000_000
+    val creatorSharePct: Int,     // e.g. 5 (means 5%)
+    val imageBitmap: Bitmap?,     // generated icon or gallery pick
+    val swapFeePct: Int = 0,      // 0-10% fee on buys/sells
+    val burnFees: Boolean = false  // if true, fees are accumulated for later burn
 )
 
 @HiltViewModel
@@ -130,6 +157,19 @@ class MainViewModel @Inject constructor(
         return token.availableOn == NetworkType.ANY || token.availableOn == currentNetwork
     }
 
+    fun toggleShowAllTokens() {
+        _state.update { it.copy(showAllTokens = !it.showAllTokens) }
+    }
+
+    fun getFilteredTokens(): List<TokenItem> {
+        val state = _state.value
+        return if (state.showAllTokens) {
+            state.tokens
+        } else {
+            state.tokens.filter { isTokenAvailable(it) }
+        }
+    }
+
     private fun initTokens() {
         val hardcodedTokens = listOf(
             TokenItem("USD Coin", "USDC", 0.0062, 0.0, 0xFF4CAF50, availableOn = NetworkType.MAINNET),
@@ -148,7 +188,10 @@ class MainViewModel @Inject constructor(
                 color = pt.color,
                 availableOn = try { NetworkType.valueOf(pt.availableOn) } catch (_: Exception) { NetworkType.ANY },
                 mintAddress = pt.mintAddress,
-                iconBitmap = TokenIconGenerator.generateIcon(pt.name, pt.symbol)
+                iconBitmap = TokenIconGenerator.generateIcon(pt.name, pt.symbol),
+                swapFeePct = pt.swapFeePct,
+                burnFees = pt.burnFees,
+                accumulatedFees = pt.accumulatedFees
             )
         }
 
@@ -177,6 +220,23 @@ class MainViewModel @Inject constructor(
 
     fun closeCreateTokenDialog() {
         _state.update { it.copy(showCreateTokenDialog = false) }
+    }
+
+    fun toggleBurnFees(token: TokenItem) {
+        _state.update { state ->
+            val updatedTokens = state.tokens.map { t ->
+                if (t.symbol == token.symbol && t.mintAddress != null) {
+                    t.copy(burnFees = !t.burnFees)
+                } else t
+            }
+            val newBurn = !token.burnFees
+            state.copy(
+                tokens = updatedTokens,
+                snackbarMessage = "Fee burn ${if (newBurn) "enabled" else "disabled"} for ${token.symbol}",
+                notificationType = NotificationType.INFO
+            )
+        }
+        persistUserTokens()
     }
 
     /**
@@ -235,19 +295,16 @@ class MainViewModel @Inject constructor(
         closeBuyDialog()
 
         viewModelScope.launch {
+            _state.update { it.copy(isBuying = true) }
             try {
                 val lamports = (solAmount * 1_000_000_000).toLong()
                 val wallet = SolanaPublicKey(Base58.decode(userAddr))
 
-                // Pre-build transaction outside wallet session
-                val transferTx = withContext(Dispatchers.IO) {
-                    TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
-                }
-                val txBytes = transferTx.serialize()
-
+                // Build tx inside wallet session so blockhash is fresh when signed
                 val result = withAuthRetry {
                     walletAdapter.transact(sender) {
-                        signTransactions(arrayOf(txBytes))
+                        val transferTx = TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
+                        signTransactions(arrayOf(transferTx.serialize()))
                     }
                 }
 
@@ -263,14 +320,23 @@ class MainViewModel @Inject constructor(
                         val sig = submitAndConfirm(signedTxBytes, "Buy")
                             ?: return@launch
 
-                        val tokensReceived = solAmount / token.priceInSol
+                        val grossTokens = solAmount / token.priceInSol
+                        val feePct = token.swapFeePct
+                        val feeTokens = if (feePct > 0) grossTokens * feePct / 100.0 else 0.0
+                        val tokensReceived = grossTokens - feeTokens
                         _state.update { state ->
                             val updatedTokens = state.tokens.map { t ->
-                                if (t.symbol == token.symbol) t.copy(userBalance = t.userBalance + tokensReceived)
+                                if (t.symbol == token.symbol) {
+                                    t.copy(
+                                        userBalance = t.userBalance + tokensReceived,
+                                        accumulatedFees = if (t.burnFees) t.accumulatedFees + feeTokens else t.accumulatedFees
+                                    )
+                                }
                                 else t
                             }
+                            val feeMsg = if (feePct > 0) " ($feePct% fee: ${String.format("%.2f", feeTokens)})" else ""
                             state.copy(
-                                snackbarMessage = "Bought ${String.format("%.2f", tokensReceived)} ${token.symbol} for $solAmount SOL",
+                                snackbarMessage = "Bought ${String.format("%.2f", tokensReceived)} ${token.symbol} for $solAmount SOL$feeMsg",
                                 lastSwapTxSignature = sig,
                                 tokens = updatedTokens
                             )
@@ -288,6 +354,8 @@ class MainViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(snackbarMessage = "Buy failed: ${e.message}") }
+            } finally {
+                _state.update { it.copy(isBuying = false) }
             }
         }
     }
@@ -302,6 +370,7 @@ class MainViewModel @Inject constructor(
         closeSellDialog()
 
         viewModelScope.launch {
+            _state.update { it.copy(isSelling = true) }
             try {
                 val solAmount = tokenAmount * token.priceInSol
                 val lamports = (solAmount * 1_000_000_000).toLong()
@@ -313,15 +382,11 @@ class MainViewModel @Inject constructor(
 
                 val wallet = SolanaPublicKey(Base58.decode(userAddr))
 
-                // Pre-build transaction outside wallet session
-                val transferTx = withContext(Dispatchers.IO) {
-                    TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
-                }
-                val txBytes = transferTx.serialize()
-
+                // Build tx inside wallet session so blockhash is fresh when signed
                 val result = withAuthRetry {
                     walletAdapter.transact(sender) {
-                        signTransactions(arrayOf(txBytes))
+                        val transferTx = TransferSolUseCase(rpcUri, wallet, vaultAddress, lamports)
+                        signTransactions(arrayOf(transferTx.serialize()))
                     }
                 }
 
@@ -337,15 +402,21 @@ class MainViewModel @Inject constructor(
                         val sig = submitAndConfirm(signedTxBytes, "Sell")
                             ?: return@launch
 
+                        val feePct = token.swapFeePct
+                        val feeTokens = if (feePct > 0) tokenAmount * feePct / 100.0 else 0.0
+                        val netSolReceived = solAmount * (1.0 - feePct / 100.0)
+
                         _state.update { state ->
                             val updatedTokens = state.tokens.map { t ->
                                 if (t.symbol == token.symbol) t.copy(
-                                    userBalance = (t.userBalance - tokenAmount).coerceAtLeast(0.0)
+                                    userBalance = (t.userBalance - tokenAmount).coerceAtLeast(0.0),
+                                    accumulatedFees = if (t.burnFees) t.accumulatedFees + feeTokens else t.accumulatedFees
                                 )
                                 else t
                             }
+                            val feeMsg = if (feePct > 0) " ($feePct% fee)" else ""
                             state.copy(
-                                snackbarMessage = "Sold ${String.format("%.2f", tokenAmount)} ${token.symbol} for ${String.format("%.4f", solAmount)} SOL",
+                                snackbarMessage = "Sold ${String.format("%.2f", tokenAmount)} ${token.symbol} for ${String.format("%.4f", netSolReceived)} SOL$feeMsg",
                                 lastSwapTxSignature = sig,
                                 tokens = updatedTokens
                             )
@@ -363,12 +434,15 @@ class MainViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(snackbarMessage = "Sell failed: ${e.message}") }
+            } finally {
+                _state.update { it.copy(isSelling = false) }
             }
         }
     }
 
-    fun createToken(sender: ActivityResultSender, tokenName: String, tokenSymbol: String) {
-        val upperSymbol = tokenSymbol.uppercase()
+    fun createToken(sender: ActivityResultSender, params: TokenCreationParams) {
+        val tokenName = params.name
+        val upperSymbol = params.symbol.uppercase()
         val userAddr = _state.value.userAddress
         if (userAddr.isEmpty()) {
             _state.update { it.copy(snackbarMessage = "Please connect wallet first") }
@@ -387,20 +461,20 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val wallet = SolanaPublicKey(Base58.decode(userAddr))
+                val creatorBalance = params.totalSupply * params.creatorSharePct / 100.0
 
-                // Pre-build the transaction BEFORE opening wallet session
-                Log.d(TAG, "createToken: building TX for symbol=$upperSymbol wallet=${wallet.base58()}")
-                val createTx = withContext(Dispatchers.IO) {
-                    CreateTokenUseCase(rpcUri, wallet, upperSymbol)
-                }
-                Log.d(TAG, "createToken: TX built, serializing")
-                val txBytes = createTx.serialize()
-                Log.d(TAG, "createToken: TX serialized, ${txBytes.size} bytes")
-
-                // Sign only (don't ask Phantom to send — we submit via RPC ourselves)
+                // === TX1: Create SPL token (parameterized supply/share) ===
+                Log.d(TAG, "createToken: TX1 — opening wallet session for symbol=$upperSymbol, supply=${params.totalSupply}, creator=${params.creatorSharePct}%")
                 val result = withAuthRetry {
                     walletAdapter.transact(sender) {
-                        signTransactions(arrayOf(txBytes))
+                        Log.d(TAG, "createToken: TX1 — building inside session")
+                        val createTx = CreateTokenUseCase(
+                            rpcUri, wallet, upperSymbol,
+                            totalSupply = params.totalSupply,
+                            creatorSharePct = params.creatorSharePct
+                        )
+                        Log.d(TAG, "createToken: TX1 built, ${createTx.serialize().size} bytes")
+                        signTransactions(arrayOf(createTx.serialize()))
                     }
                 }
 
@@ -412,7 +486,7 @@ class MainViewModel @Inject constructor(
                             return@launch
                         }
 
-                        Log.d(TAG, "createToken: signed TX ${signedTxBytes.size} bytes, submitting via RPC")
+                        Log.d(TAG, "createToken: TX1 signed ${signedTxBytes.size} bytes, submitting via RPC")
 
                         val sig = submitAndConfirm(signedTxBytes, "Create token")
                         if (sig == null) {
@@ -420,30 +494,104 @@ class MainViewModel @Inject constructor(
                             return@launch
                         }
 
-                        val icon = TokenIconGenerator.generateIcon(tokenName, upperSymbol)
+                        val icon = params.imageBitmap ?: TokenIconGenerator.generateIcon(tokenName, upperSymbol)
                         val addresses = CreateTokenUseCase.deriveAddresses(wallet, upperSymbol)
 
                         val newToken = TokenItem(
                             name = tokenName,
                             symbol = upperSymbol,
                             priceInSol = 0.000001,
-                            userBalance = 50_000.0,
+                            userBalance = creatorBalance,
                             color = 0xFF7C4DFF,
                             availableOn = currentNetwork,
                             mintAddress = addresses.mintAddress.base58(),
-                            iconBitmap = icon
+                            iconBitmap = icon,
+                            swapFeePct = params.swapFeePct,
+                            burnFees = params.burnFees,
+                            accumulatedFees = 0.0
                         )
 
                         _state.update { state ->
                             state.copy(
                                 tokens = state.tokens + newToken,
-                                snackbarMessage = "Created $upperSymbol! Tx: ${sig.take(16)}...",
-                                lastCreatedTokenSignature = sig,
-                                isCreatingToken = false
+                                lastCreatedTokenSignature = sig
                             )
                         }
-
                         persistUserTokens()
+
+                        // === TX2: Metaplex metadata (if API keys configured) ===
+                        var metadataAttached = false
+                        try {
+                            val pinataKey = BuildConfig.PINATA_API_KEY
+                            val anthropicKey = BuildConfig.ANTHROPIC_API_KEY
+
+                            if (pinataKey.isNotBlank()) {
+                                Log.d(TAG, "createToken: TX2 — preparing Metaplex metadata")
+
+                                // Generate AI description if user left it empty
+                                val description = if (params.description.isBlank() && anthropicKey.isNotBlank()) {
+                                    Log.d(TAG, "createToken: generating AI description")
+                                    AiDescriptionUseCase(tokenName, upperSymbol)
+                                } else if (params.description.isBlank()) {
+                                    "$tokenName ($upperSymbol) - A Solana token"
+                                } else {
+                                    params.description
+                                }
+
+                                // Upload to IPFS
+                                Log.d(TAG, "createToken: uploading to IPFS")
+                                val metadataUri = IpfsUploadUseCase(
+                                    name = tokenName,
+                                    symbol = upperSymbol,
+                                    description = description,
+                                    imageBitmap = icon
+                                )
+
+                                if (metadataUri.isNotBlank()) {
+                                    Log.d(TAG, "createToken: TX2 — building Metaplex instruction with uri=$metadataUri")
+                                    val tx2Result = withAuthRetry {
+                                        walletAdapter.transact(sender) {
+                                            val metaTx = MetaplexMetadataUseCase(
+                                                rpcUri, wallet, addresses.mintAddress,
+                                                tokenName, upperSymbol, metadataUri
+                                            )
+                                            signTransactions(arrayOf(metaTx.serialize()))
+                                        }
+                                    }
+
+                                    when (tx2Result) {
+                                        is TransactionResult.Success -> {
+                                            val signedTx2 = tx2Result.successPayload?.signedPayloads?.first()
+                                            if (signedTx2 != null) {
+                                                val metaSig = submitAndConfirm(signedTx2, "Attach metadata")
+                                                metadataAttached = metaSig != null
+                                                if (metadataAttached) {
+                                                    Log.d(TAG, "createToken: TX2 metadata attached! sig=$metaSig")
+                                                }
+                                            }
+                                        }
+                                        is TransactionResult.Failure -> {
+                                            Log.w(TAG, "createToken: TX2 wallet signing failed: ${tx2Result.e.message}")
+                                        }
+                                        is TransactionResult.NoWalletFound -> {
+                                            Log.w(TAG, "createToken: TX2 no wallet found")
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "createToken: TX2 metadata failed (token still created): ${e.message}")
+                        }
+
+                        val metaMsg = if (metadataAttached) " with on-chain metadata" else ""
+                        notify("Created $upperSymbol$metaMsg! Tx: ${sig.take(16)}...", NotificationType.SUCCESS)
+
+                        if (!metadataAttached && BuildConfig.PINATA_API_KEY.isBlank()) {
+                            // Delayed info notification about missing metadata
+                            Log.i(TAG, "createToken: no API keys configured, metadata skipped")
+                        }
+
+                        _state.update { it.copy(isCreatingToken = false) }
                         getBalance(wallet)
                     }
                     is TransactionResult.NoWalletFound -> {
@@ -540,26 +688,31 @@ class MainViewModel @Inject constructor(
 
     fun signMessage(sender: ActivityResultSender, message: String) {
         viewModelScope.launch {
-            val result = walletAdapter.transact(sender) {
-                signMessagesDetached(arrayOf(message.toByteArray()), arrayOf((it.accounts.first().publicKey)))
-            }
+            _state.update { it.copy(isSigning = true) }
+            try {
+                val result = walletAdapter.transact(sender) {
+                    signMessagesDetached(arrayOf(message.toByteArray()), arrayOf((it.accounts.first().publicKey)))
+                }
 
-            _state.value = when (result) {
-                is TransactionResult.Success -> {
-                    val signatureBytes = result.successPayload?.messages?.first()?.signatures?.first()
-                    _state.value.copy(
-                        snackbarMessage = signatureBytes?.let {
-                            "Message signed: ${Base58.encodeToString(it)}"
-                        } ?: "Incorrect payload returned"
-                    )
-                }
-                is TransactionResult.NoWalletFound -> {
-                    _state.value.copy(snackbarMessage = "No wallet found")
-                }
-                is TransactionResult.Failure -> {
-                    _state.value.copy(snackbarMessage = "Message signing failed: ${result.e.message}")
-                }
-            }.also { it.updateViewState() }
+                _state.value = when (result) {
+                    is TransactionResult.Success -> {
+                        val signatureBytes = result.successPayload?.messages?.first()?.signatures?.first()
+                        _state.value.copy(
+                            snackbarMessage = signatureBytes?.let {
+                                "Message signed: ${Base58.encodeToString(it)}"
+                            } ?: "Incorrect payload returned"
+                        )
+                    }
+                    is TransactionResult.NoWalletFound -> {
+                        _state.value.copy(snackbarMessage = "No wallet found")
+                    }
+                    is TransactionResult.Failure -> {
+                        _state.value.copy(snackbarMessage = "Message signing failed: ${result.e.message}")
+                    }
+                }.also { it.updateViewState() }
+            } finally {
+                _state.update { it.copy(isSigning = false) }
+            }
         }
     }
 
@@ -648,6 +801,7 @@ class MainViewModel @Inject constructor(
 
     fun requestAirdrop(account : SolanaPublicKey) {
         viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isAirdropping = true) }
             try {
                 val signature = RequestAirdropUseCase(rpcUri, account, 10000)
 
@@ -666,6 +820,8 @@ class MainViewModel @Inject constructor(
                 _state.value.copy(
                     snackbarMessage = "Signature status exception: " + e.message
                 ).updateViewState()
+            } finally {
+                _state.update { it.copy(isAirdropping = false) }
             }
         }
     }
@@ -705,10 +861,17 @@ class MainViewModel @Inject constructor(
                     userBalance = t.userBalance,
                     color = t.color,
                     availableOn = t.availableOn.name,
-                    mintAddress = t.mintAddress
+                    mintAddress = t.mintAddress,
+                    swapFeePct = t.swapFeePct,
+                    burnFees = t.burnFees,
+                    accumulatedFees = t.accumulatedFees
                 )
             }
         persistenceUseCase.saveUserTokens(userTokens)
+    }
+
+    private fun notify(message: String, type: NotificationType = NotificationType.INFO) {
+        _state.update { it.copy(snackbarMessage = message, notificationType = type) }
     }
 
     fun clearSnackBar() {

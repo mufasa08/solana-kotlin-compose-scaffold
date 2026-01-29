@@ -23,9 +23,6 @@ object CreateTokenUseCase {
     private const val MINT_ACCOUNT_SIZE = 82L
     private const val TOKEN_ACCOUNT_SIZE = 165L
     private const val TOKEN_DECIMALS: Byte = 6
-    private const val TOTAL_SUPPLY = 1_000_000L * 1_000_000L // 1M tokens * 10^6 base units
-    private const val CREATOR_AMOUNT = 50_000L * 1_000_000L  // 50K tokens (5%)
-    private const val LP_AMOUNT = 950_000L * 1_000_000L       // 950K tokens (95%)
     private const val LP_SOL_LAMPORTS = 500_000_000L          // 0.5 SOL
 
     data class TokenAddresses(
@@ -52,9 +49,16 @@ object CreateTokenUseCase {
     suspend operator fun invoke(
         rpcUri: Uri,
         wallet: SolanaPublicKey,
-        symbol: String
+        symbol: String,
+        totalSupply: Long = 1_000_000L,
+        creatorSharePct: Int = 5
     ): Transaction = withContext(Dispatchers.IO) {
         val addresses = deriveAddresses(wallet, symbol)
+
+        // Compute token amounts with decimals (10^6 base units per token)
+        val totalSupplyBaseUnits = totalSupply * 1_000_000L
+        val creatorAmount = totalSupply * creatorSharePct / 100 * 1_000_000L
+        val lpAmount = totalSupplyBaseUnits - creatorAmount
 
         // Get rent exemption amounts
         val mintRent = GetRentExemptionUseCase(rpcUri, MINT_ACCOUNT_SIZE)
@@ -109,13 +113,13 @@ object CreateTokenUseCase {
             )
         )
 
-        // 5. MintTo — 1,000,000 tokens to creator
+        // 5. MintTo — total supply to creator account
         instructions.add(
             mintToInstruction(
                 mint = addresses.mintAddress,
                 destination = addresses.creatorTokenAccount,
                 authority = wallet,
-                amount = TOTAL_SUPPLY
+                amount = totalSupplyBaseUnits
             )
         )
 
@@ -142,13 +146,13 @@ object CreateTokenUseCase {
             )
         )
 
-        // 8. Token Transfer — 950,000 tokens (95%) creator -> LP vault
+        // 8. Token Transfer — LP tokens from creator -> LP vault
         instructions.add(
             tokenTransferInstruction(
                 source = addresses.creatorTokenAccount,
                 destination = addresses.lpTokenAccount,
                 authority = wallet,
-                amount = LP_AMOUNT
+                amount = lpAmount
             )
         )
 

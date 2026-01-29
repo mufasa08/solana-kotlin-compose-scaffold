@@ -23,7 +23,10 @@ data class PersistedToken(
     val userBalance: Double,
     val color: Long,
     val availableOn: String,
-    val mintAddress: String?
+    val mintAddress: String?,
+    val swapFeePct: Int = 0,
+    val burnFees: Boolean = false,
+    val accumulatedFees: Double = 0.0
 )
 
 class PersistenceUseCase @Inject constructor(
@@ -82,6 +85,9 @@ class PersistenceUseCase @Inject constructor(
             obj.put("color", token.color)
             obj.put("availableOn", token.availableOn)
             obj.put("mintAddress", token.mintAddress ?: "")
+            obj.put("swapFeePct", token.swapFeePct)
+            obj.put("burnFees", token.burnFees)
+            obj.put("accumulatedFees", token.accumulatedFees)
             jsonArray.put(obj)
         }
         sharedPreferences.edit()
@@ -102,7 +108,10 @@ class PersistenceUseCase @Inject constructor(
                     userBalance = obj.getDouble("userBalance"),
                     color = obj.getLong("color"),
                     availableOn = obj.getString("availableOn"),
-                    mintAddress = obj.getString("mintAddress").ifEmpty { null }
+                    mintAddress = obj.getString("mintAddress").ifEmpty { null },
+                    swapFeePct = obj.optInt("swapFeePct", 0),
+                    burnFees = obj.optBoolean("burnFees", false),
+                    accumulatedFees = obj.optDouble("accumulatedFees", 0.0)
                 )
             }
         } catch (_: Exception) {
